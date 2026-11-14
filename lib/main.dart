@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 
 import 'app.dart';
 import 'features/auth/data/firebase_auth_service.dart';
@@ -15,7 +16,11 @@ Future<void> main() async {
   runApp(
     BrassCoachApp(
       authService: auth,
-      practiceStore: FirestorePracticeStore(FirebaseFirestore.instance, auth),
+      practiceStore: FirestorePracticeStore(
+        FirebaseFirestore.instance,
+        auth,
+        FirebaseStorage.instance,
+      ),
     ),
   );
 }

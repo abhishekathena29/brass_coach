@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -35,7 +37,34 @@ class WarmupPage extends StatefulWidget {
 }
 
 class _WarmupPageState extends State<WarmupPage> {
-  String _query = '';
+  late final TextEditingController _searchController;
+  Timer? _saveDebounce;
+  late String _query;
+
+  @override
+  void initState() {
+    super.initState();
+    _query = widget.store.data.warmupSearch;
+    _searchController = TextEditingController(text: _query);
+  }
+
+  void _saveSearchSoon() {
+    _saveDebounce?.cancel();
+    _saveDebounce = Timer(const Duration(milliseconds: 450), () {
+      widget.store.save({'warmupSearch': _query}).catchError((Object _) {});
+    });
+  }
+
+  @override
+  void dispose() {
+    final hasUnsavedSearch = _saveDebounce?.isActive ?? false;
+    _saveDebounce?.cancel();
+    if (hasUnsavedSearch) {
+      widget.store.save({'warmupSearch': _query}).catchError((Object _) {});
+    }
+    _searchController.dispose();
+    super.dispose();
+  }
 
   void _choose(WarmupExercise exercise) {
     widget.store
@@ -59,8 +88,12 @@ class _WarmupPageState extends State<WarmupPage> {
     final matches = warmupExercises
         .where(
           (exercise) =>
-              exercise.name.toLowerCase().contains(_query.toLowerCase()) ||
-              exercise.detail.toLowerCase().contains(_query.toLowerCase()),
+              exercise.name.toLowerCase().contains(
+                _query.trim().toLowerCase(),
+              ) ||
+              exercise.detail.toLowerCase().contains(
+                _query.trim().toLowerCase(),
+              ),
         )
         .toList();
     return ScreenScroll(
@@ -94,7 +127,11 @@ class _WarmupPageState extends State<WarmupPage> {
         Text('Find a warm-up', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 10),
         TextField(
-          onChanged: (value) => setState(() => _query = value.trim()),
+          controller: _searchController,
+          onChanged: (value) {
+            setState(() => _query = value);
+            _saveSearchSoon();
+          },
           decoration: InputDecoration(
             hintText: 'Search by exercise or focus',
             prefixIcon: const Icon(LucideIcons.search),

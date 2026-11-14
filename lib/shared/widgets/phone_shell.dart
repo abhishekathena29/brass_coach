@@ -44,7 +44,9 @@ class PhoneShell extends StatelessWidget {
                   ),
                   color: AppColors.destructive.withValues(alpha: 0.12),
                   child: Text(
-                    'Your changes could not sync. Check your connection or Firebase setup.',
+                    syncError!,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: AppColors.destructive,
                       fontSize: 13,

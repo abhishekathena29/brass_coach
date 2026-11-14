@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:go_router/go_router.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:khuur_pitch/khuur_pitch.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../../core/theme/app_colors.dart';
@@ -12,6 +13,9 @@ import '../../../../shared/widgets/screen_scroll.dart';
 import '../../../../shared/widgets/screen_title.dart';
 import '../../../library/domain/library_tracks.dart';
 import '../../data/practice_store.dart';
+import '../../data/practice_audio_capture.dart';
+import '../../domain/practice_analysis.dart';
+import '../widgets/metronome_sound.dart';
 
 class MainPracticePage extends StatefulWidget {
   const MainPracticePage({super.key, this.initialSong, required this.store});
@@ -34,13 +38,22 @@ class _MainPracticePageState extends State<MainPracticePage> {
   final _customTitle = TextEditingController();
   final _customBpm = TextEditingController();
   final _player = AudioPlayer();
-  final _clickPlayer = AudioPlayer();
-  late final Future<void> _clickReady;
-  bool _clickAvailable = false;
+  final _metronomeSound = MetronomeSound();
+  String? _selectedRecordingId;
+  String? _attemptedRecordingId;
   String? _loadedAudioName;
+  bool _recordingReady = false;
   String? _audioError;
   bool _loadingAudio = false;
   bool _savingSession = false;
+  final Stopwatch _practiceClock = Stopwatch()..start();
+  Timer? _clockTimer;
+  int _elapsedSeconds = 0;
+  final PracticeAudioCapture _audioCapture = PracticeAudioCapture();
+  final List<PitchFrame> _analysisFrames = [];
+  PracticeAnalysis? _analysis;
+  bool _capturingAudio = false;
+  String? _captureError;
 
   bool get _isCustom =>
       _customTitle.text.trim().isNotEmpty || _loadedAudioName != null;
@@ -63,16 +76,33 @@ class _MainPracticePageState extends State<MainPracticePage> {
   int get _baseBpm =>
       _isCustom ? (int.tryParse(_customBpm.text) ?? 96) : _song.bpm;
   int get _practiceBpm => (_baseBpm * _speedPercent / 100).round();
+  List<LibraryTrack> get _availableTracks => [
+    ...libraryTracks,
+    ...widget.store.pieces.map(
+      (piece) => LibraryTrack(
+        piece.name,
+        piece.focus,
+        piece.level,
+        PanelTone.sage,
+        piece.bpm,
+      ),
+    ),
+  ];
 
   @override
   void initState() {
     super.initState();
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) {
+        setState(() => _elapsedSeconds = _practiceClock.elapsed.inSeconds);
+      }
+    });
     final saved = widget.store.data;
-    _song = libraryTracks.firstWhere(
+    _song = _availableTracks.firstWhere(
       (track) => track.name == (widget.initialSong ?? saved.song),
       orElse: () => libraryTracks.first,
     );
-    _songSelected = libraryTracks.any(
+    _songSelected = _availableTracks.any(
       (track) => track.name == (widget.initialSong ?? saved.song),
     );
     _focus = widget.initialSong == null ? saved.focus : 'Practice with music';
@@ -80,8 +110,29 @@ class _MainPracticePageState extends State<MainPracticePage> {
     if (widget.initialSong == null) {
       _customTitle.text = saved.customTitle;
       _customBpm.text = saved.customBpm;
+      if (saved.selectedRecordingId.isNotEmpty) {
+        _selectedRecordingId = saved.selectedRecordingId;
+        _loadedAudioName = saved.selectedRecordingName;
+      }
     }
-    _clickReady = _prepareClick();
+    widget.store.addListener(_onStoreChanged);
+    _onStoreChanged();
+    unawaited(_metronomeSound.prepare());
+  }
+
+  void _onStoreChanged() {
+    final id = _selectedRecordingId;
+    if (id == null || _attemptedRecordingId == id || _loadingAudio) return;
+    final recording = widget.store.recordings
+        .where((item) => item.id == id)
+        .firstOrNull;
+    if (recording == null) return;
+    _attemptedRecordingId = id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _selectedRecordingId == recording.id) {
+        unawaited(_openSavedRecording(recording, restore: true));
+      }
+    });
   }
 
   void _saveSettings() {
@@ -90,10 +141,23 @@ class _MainPracticePageState extends State<MainPracticePage> {
           'song': _songSelected ? _song.name : '',
           'customTitle': _customTitle.text.trim(),
           'customBpm': _customBpm.text.trim(),
+          'selectedRecordingId': _selectedRecordingId ?? '',
+          'selectedRecordingName': _loadedAudioName ?? '',
           'focus': _focus,
           'speedPercent': _speedPercent,
         })
         .catchError((Object _) {});
+    final recordingId = _selectedRecordingId;
+    if (recordingId != null) {
+      widget.store
+          .updateRecording(
+            recordingId,
+            title: _customTitle.text.trim(),
+            originalBpm: _customBpm.text.trim(),
+            speedPercent: _speedPercent,
+          )
+          .catchError((Object _) {});
+    }
   }
 
   void _saveTextSoon() {
@@ -104,11 +168,25 @@ class _MainPracticePageState extends State<MainPracticePage> {
   Future<void> _logSession() async {
     setState(() => _savingSession = true);
     try {
-      await widget.store.logSession(_pieceName, _focus);
+      final points = await widget.store.logSession(
+        PracticeSessionDraft(
+          piece: _pieceName,
+          focus: _focus,
+          durationSeconds: _elapsedSeconds,
+          instrument: widget.store.data.instrument,
+          level: widget.store.data.level,
+          goal: widget.store.data.goal,
+          warmup: widget.store.data.selectedWarmup ?? '',
+          bpm: _hasTempo ? _practiceBpm : null,
+          speedPercent: _speedPercent,
+          recordingName: _loadedAudioName ?? '',
+          analysis: _analysis,
+        ),
+      );
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Practice session saved')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Session saved · +$points music notes')),
+        );
       }
     } catch (_) {
       if (mounted) {
@@ -123,36 +201,27 @@ class _MainPracticePageState extends State<MainPracticePage> {
     }
   }
 
-  Future<void> _prepareClick() async {
-    try {
-      await _clickPlayer.setAsset('assets/audio/metronome_click.wav');
-      _clickAvailable = true;
-    } catch (_) {
-      _clickAvailable = false;
-    }
-  }
-
-  Future<void> _playClick() async {
-    await _clickReady;
-    if (!_clickAvailable) return;
-    try {
-      await _clickPlayer.seek(Duration.zero);
-      unawaited(_clickPlayer.play().catchError((Object _) {}));
-    } catch (_) {
-      // The visual beat still runs if this device cannot play the click.
-    }
+  void _playClick() {
+    unawaited(
+      _metronomeSound.play(
+        accent: _beat == 1 && widget.store.data.accentFirstBeat,
+      ),
+    );
   }
 
   @override
   void dispose() {
     _metronome?.cancel();
+    _clockTimer?.cancel();
+    unawaited(_audioCapture.dispose());
     final hasUnsavedText = _saveDebounce?.isActive ?? false;
     _saveDebounce?.cancel();
     if (hasUnsavedText) _saveSettings();
+    widget.store.removeListener(_onStoreChanged);
     _customTitle.dispose();
     _customBpm.dispose();
     _player.dispose();
-    _clickPlayer.dispose();
+    _metronomeSound.dispose();
     super.dispose();
   }
 
@@ -164,26 +233,89 @@ class _MainPracticePageState extends State<MainPracticePage> {
     try {
       final file = await FilePicker.pickFile(type: FileType.audio);
       if (file == null) return;
-      await _player.stop();
-      if (file.path != null) {
-        await _player.setFilePath(file.path!);
-      } else {
-        await _player.setAudioSource(AudioSource.uri(file.uri));
+      final contentType = _audioContentType(file.name);
+      if (contentType == null) {
+        throw ArgumentError('Choose an MP3, WAV, M4A, AAC, OGG, or FLAC file.');
       }
-      await _player.setSpeed(_speedPercent / 100);
+      final length = await file.length();
+      if (length == null) {
+        throw ArgumentError(
+          'Could not read this recording’s size. Try another file.',
+        );
+      }
+      if (length > 25 * 1024 * 1024) {
+        throw ArgumentError('Choose an audio recording up to 25 MB.');
+      }
+      final recording = await widget.store.addRecording(
+        name: file.name,
+        bytes: await file.readAsBytes(),
+        contentType: contentType,
+      );
+      if (mounted) await _openSavedRecording(recording);
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () =>
+              _audioError = error is ArgumentError ? error.message.toString() : 'Could not save this recording. Check your connection and Firebase Storage setup.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingAudio = false);
+    }
+  }
+
+  String? _audioContentType(String name) {
+    final extension = name.split('.').last.toLowerCase();
+    return switch (extension) {
+      'mp3' => 'audio/mpeg',
+      'wav' => 'audio/wav',
+      'm4a' => 'audio/mp4',
+      'aac' => 'audio/aac',
+      'ogg' => 'audio/ogg',
+      'flac' => 'audio/flac',
+      _ => null,
+    };
+  }
+
+  Future<void> _openSavedRecording(
+    PracticeRecording recording, {
+    bool restore = false,
+  }) async {
+    if (!restore) _attemptedRecordingId = recording.id;
+    if (mounted) {
+      setState(() {
+        _loadingAudio = true;
+        _recordingReady = false;
+        _audioError = null;
+      });
+    }
+    try {
+      final url = await widget.store.recordingUrl(recording);
+      await _player.stop();
+      await _player.setUrl(url);
+      await _player.setSpeed(
+        restore ? _speedPercent / 100 : recording.speedPercent / 100,
+      );
       if (!mounted) return;
       setState(() {
-        _loadedAudioName = file.name;
-        _customTitle.text = file.name.replaceFirst(RegExp(r'\.[^.]+$'), '');
-        _customBpm.clear();
+        _selectedRecordingId = recording.id;
+        _loadedAudioName = recording.name;
+        _recordingReady = true;
+        if (!restore) {
+          _customTitle.text = recording.title.isNotEmpty
+              ? recording.title
+              : recording.name.replaceFirst(RegExp(r'\.[^.]+$'), '');
+          _customBpm.text = recording.originalBpm;
+          _speedPercent = recording.speedPercent.clamp(50, 150);
+          _focus = 'Practice with music';
+        }
       });
       _updateTempo();
-      _saveSettings();
+      if (!restore) _saveSettings();
     } catch (_) {
       if (mounted) {
         setState(
-          () => _audioError =
-              'Could not open this audio file. Try another recording.',
+          () => _audioError = 'Could not open this saved recording. Try again.',
         );
       }
     } finally {
@@ -271,6 +403,69 @@ class _MainPracticePageState extends State<MainPracticePage> {
         ),
       ),
       const ScreenTitle(title: 'Main practice', sub: 'Choose what to work on'),
+      Panel(
+        tone: PanelTone.plain,
+        bordered: true,
+        child: Row(
+          children: [
+            const Icon(LucideIcons.clock3),
+            const SizedBox(width: 8),
+            Text(
+              'Practice time  ${_elapsedSeconds ~/ 60}:${(_elapsedSeconds % 60).toString().padLeft(2, '0')}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      Panel(
+        tone: PanelTone.lilac,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Personal audio feedback',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Listen for your sounding range and held-note steadiness. Audio is analyzed on this device and is not saved.',
+            ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: _capturingAudio
+                  ? _stopAudioCapture
+                  : _startAudioCapture,
+              icon: Icon(
+                _capturingAudio ? LucideIcons.square : LucideIcons.mic,
+              ),
+              label: Text(
+                _capturingAudio
+                    ? 'Stop and review take'
+                    : 'Start audio feedback',
+              ),
+            ),
+            if (_captureError != null)
+              Text(
+                _captureError!,
+                style: TextStyle(color: AppColors.destructive),
+              ),
+            if (_analysis != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _analysis!.lowNote == null
+                    ? 'Not enough clear notes detected yet.'
+                    : 'Heard ${_analysis!.lowNote}–${_analysis!.highNote} · ${_analysis!.confidentFrameCount} clear note frames',
+              ),
+              for (final note in _analysis!.feedback)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Text('• $note'),
+                ),
+            ],
+          ],
+        ),
+      ),
       _focusCard(
         'Range',
         'Explore your comfortable low and high notes.',
@@ -327,7 +522,7 @@ class _MainPracticePageState extends State<MainPracticePage> {
                   labelText: 'Choose from Library',
                 ),
                 items: [
-                  for (final track in libraryTracks)
+                  for (final track in _availableTracks)
                     DropdownMenuItem(
                       value: track,
                       child: Text(track.name, overflow: TextOverflow.ellipsis),
@@ -342,8 +537,11 @@ class _MainPracticePageState extends State<MainPracticePage> {
                     _customBpm.clear();
                     _speedPercent = 100;
                     _loadedAudioName = null;
+                    _recordingReady = false;
+                    _selectedRecordingId = null;
+                    _attemptedRecordingId = null;
                   });
-                  _player.stop();
+                  unawaited(_player.stop().catchError((Object _) {}));
                   _updateTempo();
                   _saveSettings();
                 },
@@ -385,29 +583,75 @@ class _MainPracticePageState extends State<MainPracticePage> {
                       : 'Import your audio recording',
                 ),
               ),
+              ListenableBuilder(
+                listenable: widget.store,
+                builder: (context, _) {
+                  final recordings = widget.store.recordings;
+                  if (recordings.isEmpty) return const SizedBox.shrink();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 16),
+                      Text(
+                        'Your saved recordings',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      for (final recording in recordings)
+                        Material(
+                          color: Colors.transparent,
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(
+                              recording.id == _selectedRecordingId
+                                  ? LucideIcons.circleCheck
+                                  : LucideIcons.fileAudio,
+                            ),
+                            title: Text(
+                              recording.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: _loadingAudio
+                                ? null
+                                : () => _openSavedRecording(recording),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
               if (_loadedAudioName != null) ...[
                 const SizedBox(height: 8),
                 Text(
                   _loadedAudioName!,
                   style: TextStyle(color: AppColors.foreground),
                 ),
-                StreamBuilder<bool>(
-                  stream: _player.playingStream,
-                  initialData: _player.playing,
-                  builder: (context, snapshot) => TextButton.icon(
-                    onPressed: _toggleAudio,
-                    icon: Icon(
-                      snapshot.data == true
-                          ? LucideIcons.pause
-                          : LucideIcons.play,
-                    ),
-                    label: Text(
-                      snapshot.data == true
-                          ? (_hasTempo ? 'Pause song and click' : 'Pause song')
-                          : (_hasTempo ? 'Play song with click' : 'Play song'),
+                if (!_recordingReady && _audioError == null)
+                  Text(
+                    'Loading recording…',
+                    style: TextStyle(color: AppColors.mutedForeground),
+                  ),
+                if (_recordingReady)
+                  StreamBuilder<bool>(
+                    stream: _player.playingStream,
+                    initialData: _player.playing,
+                    builder: (context, snapshot) => TextButton.icon(
+                      onPressed: _toggleAudio,
+                      icon: Icon(
+                        snapshot.data == true
+                            ? LucideIcons.pause
+                            : LucideIcons.play,
+                      ),
+                      label: Text(
+                        snapshot.data == true
+                            ? (_hasTempo
+                                  ? 'Pause song and click'
+                                  : 'Pause song')
+                            : (_hasTempo
+                                  ? 'Play song with click'
+                                  : 'Play song'),
+                      ),
                     ),
                   ),
-                ),
               ],
               if (_audioError != null)
                 Text(
@@ -501,6 +745,36 @@ class _MainPracticePageState extends State<MainPracticePage> {
                 ),
               ),
               const SizedBox(height: 6),
+              ListenableBuilder(
+                listenable: widget.store,
+                builder: (context, _) => Material(
+                  color: Colors.transparent,
+                  child: SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Accent beat 1'),
+                    subtitle: const Text(
+                      'Play a higher click on the strong beat',
+                    ),
+                    value: widget.store.data.accentFirstBeat,
+                    onChanged: (value) {
+                      widget.store.save({'accentFirstBeat': value}).catchError((
+                        Object _,
+                      ) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Could not save the beat accent. Try again.',
+                              ),
+                            ),
+                          );
+                        }
+                      });
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
               Text(
                 !_hasTempo
                     ? 'The recording can play at this speed. Add its original BPM to enable a matching click.'
@@ -548,5 +822,42 @@ class _MainPracticePageState extends State<MainPracticePage> {
         ),
       ),
     );
+  }
+
+  Future<void> _startAudioCapture() async {
+    setState(() {
+      _capturingAudio = true;
+      _captureError = null;
+      _analysis = null;
+      _analysisFrames.clear();
+    });
+    _stopMetronome();
+    await _player.pause().catchError((Object _) {});
+    try {
+      await _audioCapture.start((frame) {
+        if (!mounted || !_capturingAudio) return;
+        if (_analysisFrames.length < 18000) _analysisFrames.add(frame);
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _capturingAudio = false;
+          _captureError = error.toString().replaceFirst('Bad state: ', '');
+        });
+      }
+    }
+  }
+
+  Future<void> _stopAudioCapture() async {
+    await _audioCapture.stop();
+    if (!mounted) return;
+    setState(() {
+      _capturingAudio = false;
+      _analysis = PracticeAnalyzer.analyze(
+        _analysisFrames,
+        focus: _focus,
+        goal: widget.store.data.goal,
+      );
+    });
   }
 }

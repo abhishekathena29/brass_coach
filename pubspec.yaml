@@ -44,6 +44,8 @@ dependencies:
   firebase_core:
   firebase_auth: 
   cloud_firestore: 
+  firebase_storage: ^14.0.1
+  record: ^7.1.2
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -70,6 +72,7 @@ flutter:
   assets:
     - assets/images/
     - assets/audio/metronome_click.wav
+    - assets/audio/metronome_accent.wav
   #   - images/a_dot_ham.jpeg
 
   # An image asset can refer to one or more resolution-specific "variants", see

@@ -5,13 +5,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
-import 'package:just_audio/just_audio.dart';
 import 'package:khuur_pitch/khuur_pitch.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../shared/widgets/screen_scroll.dart';
 import '../../data/practice_store.dart';
+import '../widgets/metronome_sound.dart';
 
 enum _ToolMode { tuner, metronome }
 
@@ -65,10 +65,9 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
   final _pitchSource = MicPitchSource(
     tracker: PitchTracker(minHz: 50, maxHz: 1600),
   );
-  final _clickPlayer = AudioPlayer();
+  final _metronomeSound = MetronomeSound();
   final _bpmController = TextEditingController();
   final List<double> _recentPitches = [];
-  late final Future<void> _clickReady = _prepareClick();
 
   StreamSubscription<PitchFrame>? _pitchSubscription;
   Timer? _metronomeTimer;
@@ -88,6 +87,10 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
     super.initState();
     _bpm = widget.store.data.metronomeBpm.clamp(40, 240);
     _bpmController.text = '$_bpm';
+    _mode = widget.store.data.practiceToolMode == 'metronome'
+        ? _ToolMode.metronome
+        : _ToolMode.tuner;
+    unawaited(_metronomeSound.prepare());
   }
 
   void _saveBpm() {
@@ -127,26 +130,8 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
     }
     _pitchSubscription?.cancel();
     _bpmController.dispose();
-    _clickPlayer.dispose();
+    _metronomeSound.dispose();
     super.dispose();
-  }
-
-  Future<void> _prepareClick() async {
-    try {
-      await _clickPlayer.setAsset('assets/audio/metronome_click.wav');
-    } catch (_) {
-      // Keep the tempo indicator usable if audio output is unavailable.
-    }
-  }
-
-  Future<void> _playClick() async {
-    await _clickReady;
-    try {
-      await _clickPlayer.seek(Duration.zero);
-      unawaited(_clickPlayer.play().catchError((Object _) {}));
-    } catch (_) {
-      // Keep the visual beat running if audio output is unavailable.
-    }
   }
 
   Future<void> _startListening() async {
@@ -250,7 +235,13 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
     if (_mode == mode) return;
     await _stopListening();
     _stopMetronome();
-    if (mounted) setState(() => _mode = mode);
+    if (!mounted) return;
+    setState(() => _mode = mode);
+    unawaited(
+      widget.store
+          .save({'practiceToolMode': mode.name})
+          .catchError((Object _) {}),
+    );
   }
 
   void _setBpm(int value) {
@@ -286,6 +277,14 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
     );
     setState(() => _beat = 1);
     _playClick();
+  }
+
+  void _playClick() {
+    unawaited(
+      _metronomeSound.play(
+        accent: _beat == 1 && widget.store.data.accentFirstBeat,
+      ),
+    );
   }
 
   void _stopMetronome() {
@@ -631,6 +630,8 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
                 );
               }),
             ),
+            const SizedBox(height: 12),
+            _accentToggle(),
             const SizedBox(height: 18),
             Row(
               children: [
@@ -713,6 +714,30 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
       icon: Icon(icon, size: 18),
     );
   }
+
+  Widget _accentToggle() => ListenableBuilder(
+    listenable: widget.store,
+    builder: (context, _) => Material(
+      color: Colors.transparent,
+      child: SwitchListTile.adaptive(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Accent beat 1'),
+        subtitle: const Text('Play a higher click on the strong beat'),
+        value: widget.store.data.accentFirstBeat,
+        onChanged: (value) {
+          widget.store.save({'accentFirstBeat': value}).catchError((Object _) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Could not save the beat accent. Try again.'),
+                ),
+              );
+            }
+          });
+        },
+      ),
+    ),
+  );
 }
 
 TextStyle get _meterLabelStyle => TextStyle(

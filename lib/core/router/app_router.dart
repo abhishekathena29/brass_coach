@@ -14,6 +14,8 @@ import '../../features/practice/data/practice_store.dart';
 import '../../features/profile/presentation/pages/profile_page.dart';
 import '../../features/profile/presentation/pages/profile_setup_page.dart';
 import '../../features/progress/presentation/pages/progress_page.dart';
+import '../../features/progress/presentation/pages/practice_session_detail_page.dart';
+import '../../features/progress/presentation/pages/practice_garden_page.dart';
 import '../../features/today/presentation/pages/today_page.dart';
 import '../../shared/widgets/phone_shell.dart';
 
@@ -115,7 +117,7 @@ GoRouter createAppRouter(
           routes: [
             GoRoute(
               path: '/library',
-              builder: (context, state) => const LibraryPage(),
+              builder: (context, state) => LibraryPage(store: practiceStore),
             ),
           ],
         ),
@@ -124,6 +126,22 @@ GoRouter createAppRouter(
             GoRoute(
               path: '/progress',
               builder: (context, state) => ProgressPage(store: practiceStore),
+              routes: [
+                GoRoute(
+                  path: 'session/:id',
+                  builder: (context, state) {
+                    final session = practiceStore.sessions
+                        .where((item) => item.id == state.pathParameters['id'])
+                        .firstOrNull;
+                    return PracticeSessionDetailPage(session: session);
+                  },
+                ),
+                GoRoute(
+                  path: 'garden',
+                  builder: (context, state) =>
+                      PracticeGardenPage(store: practiceStore),
+                ),
+              ],
             ),
           ],
         ),

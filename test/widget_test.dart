@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:brass_coach/app.dart';
 import 'package:brass_coach/features/auth/data/local_auth_service.dart';
 import 'package:brass_coach/features/library/presentation/widgets/track_card.dart';
@@ -18,6 +20,32 @@ Future<MemoryPracticeStore> readyStore() async {
 }
 
 void main() {
+  testWidgets('saved recordings appear in main practice', (tester) async {
+    tester.view.physicalSize = const Size(375, 667);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    final auth = LocalAuthService();
+    final store = await readyStore();
+    await store.addRecording(
+      name: 'My scale.mp3',
+      bytes: Uint8List.fromList([1, 2, 3]),
+      contentType: 'audio/mpeg',
+    );
+    await auth.signIn('player@example.com', 'password123');
+    await tester.pumpWidget(
+      BrassCoachApp(authService: auth, practiceStore: store),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Start main practice'));
+    await tester.pumpAndSettle();
+    expect(find.text('Your saved recordings'), findsOneWidget);
+    expect(find.text('My scale.mp3'), findsOneWidget);
+  });
+
   testWidgets(
     'existing account with missing details is asked to finish setup',
     (tester) async {
@@ -217,6 +245,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(store.data.song, isNotEmpty);
+    expect(store.data.focus, 'Practice with music');
     expect(find.text('88 bpm'), findsOneWidget);
 
     await tester.ensureVisible(find.byTooltip('Slow down'));
@@ -280,7 +310,10 @@ void main() {
 
     await tester.tap(find.text('Metronome'));
     await tester.pumpAndSettle();
+    expect(store.data.practiceToolMode, 'metronome');
     expect(find.text('TEMPO'), findsOneWidget);
+    expect(find.text('Accent beat 1'), findsOneWidget);
+    expect(store.data.accentFirstBeat, isTrue);
     await tester.enterText(find.byType(TextField), '128');
     await tester.pumpAndSettle();
     expect(find.text('128'), findsOneWidget);
@@ -288,12 +321,37 @@ void main() {
     await tester.tap(find.text('Start metronome'));
     await tester.pump();
     expect(find.text('Stop metronome'), findsOneWidget);
+    await tester.ensureVisible(find.text('Accent beat 1'));
+    await tester.tap(find.text('Accent beat 1'));
+    await tester.pump();
+    expect(store.data.accentFirstBeat, isFalse);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isFalse,
+    );
     await tester.tap(find.text('Stop metronome'));
     await tester.pump();
 
+    await tester.ensureVisible(find.text('Tuner'));
     await tester.tap(find.text('Tuner'));
     await tester.pumpAndSettle();
+    expect(store.data.practiceToolMode, 'tuner');
     expect(find.text('Start listening'), findsOneWidget);
+
+    await tester.ensureVisible(find.byIcon(LucideIcons.arrowLeft));
+    await tester.tap(find.byIcon(LucideIcons.arrowLeft));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Main practice'));
+    await tester.tap(find.text('Main practice'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Accent beat 1'));
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isFalse,
+    );
+    await tester.tap(find.text('Accent beat 1'));
+    await tester.pump();
+    expect(store.data.accentFirstBeat, isTrue);
   });
 
   testWidgets('practice choices and sessions appear after navigation', (
@@ -317,14 +375,33 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Warm-up'));
     await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'long');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(store.data.warmupSearch, 'long');
     await tester.tap(find.text('Long tones').first);
     await tester.pumpAndSettle();
     expect(store.data.selectedWarmup, 'Long tones');
+    expect(store.data.warmupSearch, 'long');
 
     await tester.tap(find.bySemanticsLabel('Today'));
     await tester.pumpAndSettle();
     expect(find.text('Long tones'), findsOneWidget);
+    expect(store.data.warmupSearch, 'long');
+    await tester.ensureVisible(find.text('Warm-up'));
+    await tester.tap(find.text('Warm-up'));
+    await tester.pumpAndSettle();
+    expect(store.data.warmupSearch, 'long');
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'long',
+    );
+    await tester.ensureVisible(find.byIcon(LucideIcons.arrowLeft));
+    await tester.tap(find.byIcon(LucideIcons.arrowLeft));
+    await tester.pumpAndSettle();
 
+    await tester.tap(find.bySemanticsLabel('Today'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Start main practice'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Save practice session'));
