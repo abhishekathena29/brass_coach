@@ -15,12 +15,19 @@ import '../../../library/domain/library_tracks.dart';
 import '../../data/practice_store.dart';
 import '../../data/practice_audio_capture.dart';
 import '../../domain/practice_analysis.dart';
+import '../../domain/practice_progression.dart';
 import '../widgets/metronome_sound.dart';
 
 class MainPracticePage extends StatefulWidget {
-  const MainPracticePage({super.key, this.initialSong, required this.store});
+  const MainPracticePage({
+    super.key,
+    this.initialSong,
+    this.challengeId,
+    required this.store,
+  });
 
   final String? initialSong;
+  final String? challengeId;
   final PracticeStore store;
 
   @override
@@ -46,6 +53,12 @@ class _MainPracticePageState extends State<MainPracticePage> {
   String? _audioError;
   bool _loadingAudio = false;
   bool _savingSession = false;
+  bool _challengeDismissed = false;
+  PracticeChallenge? get _activeChallenge => _challengeDismissed
+      ? null
+      : PracticeProgression.challenges
+            .where((item) => item.id == widget.challengeId)
+            .firstOrNull;
   final Stopwatch _practiceClock = Stopwatch()..start();
   Timer? _clockTimer;
   int _elapsedSeconds = 0;
@@ -106,6 +119,8 @@ class _MainPracticePageState extends State<MainPracticePage> {
       (track) => track.name == (widget.initialSong ?? saved.song),
     );
     _focus = widget.initialSong == null ? saved.focus : 'Practice with music';
+    if (widget.challengeId == 'range') _focus = 'Range';
+    if (widget.challengeId == 'fluency') _focus = 'Fluency';
     _speedPercent = saved.speedPercent.clamp(50, 150);
     if (widget.initialSong == null) {
       _customTitle.text = saved.customTitle;
@@ -167,12 +182,14 @@ class _MainPracticePageState extends State<MainPracticePage> {
 
   Future<void> _logSession() async {
     setState(() => _savingSession = true);
+    final challenge = _activeChallenge;
+    final durationSeconds = _elapsedSeconds;
     try {
       final points = await widget.store.logSession(
         PracticeSessionDraft(
           piece: _pieceName,
           focus: _focus,
-          durationSeconds: _elapsedSeconds,
+          durationSeconds: durationSeconds,
           instrument: widget.store.data.instrument,
           level: widget.store.data.level,
           goal: widget.store.data.goal,
@@ -180,12 +197,25 @@ class _MainPracticePageState extends State<MainPracticePage> {
           bpm: _hasTempo ? _practiceBpm : null,
           speedPercent: _speedPercent,
           recordingName: _loadedAudioName ?? '',
+          challengeId: challenge?.id ?? '',
           analysis: _analysis,
         ),
       );
       if (mounted) {
+        if (challenge != null &&
+            challenge.completed(
+              focus: _focus,
+              durationSeconds: durationSeconds,
+              recordingName: _loadedAudioName ?? '',
+            )) {
+          setState(() => _challengeDismissed = true);
+        }
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Session saved · +$points music notes')),
+          SnackBar(
+            content: Text('Session saved · +$points music notes'),
+            behavior: SnackBarBehavior.floating,
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+          ),
         );
       }
     } catch (_) {
@@ -193,6 +223,8 @@ class _MainPracticePageState extends State<MainPracticePage> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Could not save this session. Try again.'),
+            behavior: SnackBarBehavior.floating,
+            margin: EdgeInsets.fromLTRB(16, 0, 16, 96),
           ),
         );
       }
@@ -403,6 +435,27 @@ class _MainPracticePageState extends State<MainPracticePage> {
         ),
       ),
       const ScreenTitle(title: 'Main practice', sub: 'Choose what to work on'),
+      if (_activeChallenge case final challenge?) ...[
+        Panel(
+          tone: PanelTone.sage,
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${challenge.title} · +${challenge.bonus} notes',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Dismiss challenge',
+                onPressed: () => setState(() => _challengeDismissed = true),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
       Panel(
         tone: PanelTone.plain,
         bordered: true,
@@ -410,9 +463,11 @@ class _MainPracticePageState extends State<MainPracticePage> {
           children: [
             const Icon(LucideIcons.clock3),
             const SizedBox(width: 8),
-            Text(
-              'Practice time  ${_elapsedSeconds ~/ 60}:${(_elapsedSeconds % 60).toString().padLeft(2, '0')}',
-              style: const TextStyle(fontWeight: FontWeight.w600),
+            Expanded(
+              child: Text(
+                'Practice time  ${_elapsedSeconds ~/ 60}:${(_elapsedSeconds % 60).toString().padLeft(2, '0')}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
             ),
           ],
         ),

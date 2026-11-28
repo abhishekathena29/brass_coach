@@ -238,6 +238,11 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Library'));
     await tester.pumpAndSettle();
     final secondTrack = find.byType(TrackCard).at(1);
+    await Scrollable.ensureVisible(
+      tester.element(secondTrack),
+      alignment: 0.45,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(
       find.descendant(
         of: secondTrack,

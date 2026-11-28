@@ -16,6 +16,7 @@ import '../../features/profile/presentation/pages/profile_setup_page.dart';
 import '../../features/progress/presentation/pages/progress_page.dart';
 import '../../features/progress/presentation/pages/practice_session_detail_page.dart';
 import '../../features/progress/presentation/pages/practice_garden_page.dart';
+import '../../features/progress/presentation/pages/practice_challenge_page.dart';
 import '../../features/today/presentation/pages/today_page.dart';
 import '../../shared/widgets/phone_shell.dart';
 
@@ -100,7 +101,9 @@ GoRouter createAppRouter(
                 GoRoute(
                   path: 'main',
                   builder: (context, state) => MainPracticePage(
+                    key: ValueKey(state.uri.toString()),
                     initialSong: state.uri.queryParameters['song'],
+                    challengeId: state.uri.queryParameters['challenge'],
                     store: practiceStore,
                   ),
                 ),
@@ -127,6 +130,13 @@ GoRouter createAppRouter(
               path: '/progress',
               builder: (context, state) => ProgressPage(store: practiceStore),
               routes: [
+                GoRoute(
+                  path: 'challenge/:id',
+                  builder: (context, state) => PracticeChallengePage(
+                    store: practiceStore,
+                    challengeId: state.pathParameters['id'] ?? '',
+                  ),
+                ),
                 GoRoute(
                   path: 'session/:id',
                   builder: (context, state) {

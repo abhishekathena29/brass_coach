@@ -12,6 +12,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../shared/widgets/screen_scroll.dart';
 import '../../data/practice_store.dart';
 import '../widgets/metronome_sound.dart';
+import '../widgets/tuning_trail_chart.dart';
 
 enum _ToolMode { tuner, metronome }
 
@@ -68,6 +69,7 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
   final _metronomeSound = MetronomeSound();
   final _bpmController = TextEditingController();
   final List<double> _recentPitches = [];
+  final List<double?> _tuningTrail = [];
 
   StreamSubscription<PitchFrame>? _pitchSubscription;
   Timer? _metronomeTimer;
@@ -75,6 +77,8 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
   _ToolMode _mode = _ToolMode.tuner;
   double? _pitchHz;
   DateTime? _lastValidPitchAt;
+  DateTime? _lastTrailSampleAt;
+  int? _trailMidi;
   int _bpm = 100;
   int _beat = 0;
   bool _listening = false;
@@ -120,6 +124,12 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
     return '${_noteNames[midi % 12]}${midi ~/ 12 - 1}';
   }
 
+  String? get _trailNoteLabel {
+    final midi = _trailMidi;
+    if (midi == null) return null;
+    return '${_noteNames[midi % 12]}${midi ~/ 12 - 1}';
+  }
+
   @override
   void dispose() {
     _metronomeTimer?.cancel();
@@ -148,6 +158,9 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
     setState(() {
       _loadingMicrophone = true;
       _tunerError = null;
+      _tuningTrail.clear();
+      _trailMidi = null;
+      _lastTrailSampleAt = null;
     });
     try {
       final permission = await _pitchSource.requestPermission();
@@ -190,7 +203,15 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
           last != null &&
           DateTime.now().difference(last) > const Duration(milliseconds: 700)) {
         _recentPitches.clear();
-        if (mounted) setState(() => _pitchHz = null);
+        if (mounted) {
+          setState(() {
+            _pitchHz = null;
+            if (_tuningTrail.isNotEmpty && _tuningTrail.last != null) {
+              _tuningTrail.add(null);
+              if (_tuningTrail.length > 60) _tuningTrail.removeAt(0);
+            }
+          });
+        }
       }
       return;
     }
@@ -200,7 +221,33 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
     final sorted = [..._recentPitches]..sort();
     final smoothedPitch = sorted[sorted.length ~/ 2];
     if (!mounted) return;
-    setState(() => _pitchHz = smoothedPitch);
+    setState(() {
+      _pitchHz = smoothedPitch;
+      _recordTrailSample(smoothedPitch);
+    });
+  }
+
+  void _recordTrailSample(double hz) {
+    final midi = (69 + 12 * (math.log(hz / 440) / math.ln2)).round();
+    if (_trailMidi != midi) {
+      _tuningTrail.clear();
+      _trailMidi = midi;
+      _lastTrailSampleAt = null;
+    }
+    final targetHz = 440 * math.pow(2, (midi - 69) / 12);
+    final cents = 1200 * (math.log(hz / targetHz) / math.ln2);
+    final now = DateTime.now();
+    if (_lastTrailSampleAt == null ||
+        now.difference(_lastTrailSampleAt!) >=
+            const Duration(milliseconds: 90) ||
+        _tuningTrail.isEmpty ||
+        _tuningTrail.last == null) {
+      _tuningTrail.add(cents);
+      if (_tuningTrail.length > 60) _tuningTrail.removeAt(0);
+      _lastTrailSampleAt = now;
+    } else {
+      _tuningTrail[_tuningTrail.length - 1] = cents;
+    }
   }
 
   void _onPitchError(Object error) {
@@ -548,6 +595,12 @@ class _TunerMetronomePageState extends State<TunerMetronomePage> {
             style: TextStyle(color: _TunerPalette.burgundy, fontSize: 13),
           ),
         ],
+        const SizedBox(height: 16),
+        TuningTrailChart(
+          samples: List<double?>.of(_tuningTrail),
+          listening: _listening,
+          noteLabel: _trailNoteLabel,
+        ),
       ],
     );
   }

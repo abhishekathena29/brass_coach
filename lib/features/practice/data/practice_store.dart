@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 
 import '../../auth/domain/auth_service.dart';
 import '../domain/practice_analysis.dart';
+import '../domain/practice_progression.dart';
+import '../domain/practice_rewards.dart';
 
 class PracticeSession {
   const PracticeSession({
@@ -21,6 +23,7 @@ class PracticeSession {
     this.bpm,
     this.speedPercent,
     this.recordingName = '',
+    this.challengeId = '',
     this.analysis,
     this.pointsEarned = 0,
   });
@@ -37,6 +40,7 @@ class PracticeSession {
   final int? bpm;
   final int? speedPercent;
   final String recordingName;
+  final String challengeId;
   final PracticeAnalysis? analysis;
   final int pointsEarned;
 
@@ -54,6 +58,7 @@ class PracticeSession {
         bpm: (map['bpm'] as num?)?.toInt(),
         speedPercent: (map['speedPercent'] as num?)?.toInt(),
         recordingName: map['recordingName'] as String? ?? '',
+        challengeId: map['challengeId'] as String? ?? '',
         analysis: map['analysis'] is Map<String, dynamic>
             ? PracticeAnalysis.fromMap(map['analysis'] as Map<String, dynamic>)
             : null,
@@ -73,6 +78,7 @@ class PracticeSessionDraft {
     required this.speedPercent,
     this.bpm,
     this.recordingName = '',
+    this.challengeId = '',
     this.analysis,
   });
 
@@ -86,6 +92,7 @@ class PracticeSessionDraft {
   final int? bpm;
   final int speedPercent;
   final String recordingName;
+  final String challengeId;
   final PracticeAnalysis? analysis;
 
   Map<String, dynamic> toMap() => {
@@ -99,6 +106,7 @@ class PracticeSessionDraft {
     'bpm': bpm,
     'speedPercent': speedPercent,
     'recordingName': recordingName,
+    if (challengeId.isNotEmpty) 'challengeId': challengeId,
     if (analysis != null) 'analysis': analysis!.toMap(),
   };
 }
@@ -181,6 +189,10 @@ class PracticeData {
     this.practiceToolMode = 'tuner',
     this.instrument = '',
     this.gardenNotes = 0,
+    this.practicePoints = 0,
+    this.completedSessionCount = 0,
+    this.bestPracticeStreak = 0,
+    this.progressionClaims = const [],
     this.gardenItemsOwned = const [],
     this.gardenPlacedItems = const [],
   });
@@ -205,6 +217,10 @@ class PracticeData {
   final String practiceToolMode;
   final String instrument;
   final int gardenNotes;
+  final int practicePoints;
+  final int completedSessionCount;
+  final int bestPracticeStreak;
+  final List<String> progressionClaims;
   final List<String> gardenItemsOwned;
   final List<String> gardenPlacedItems;
 
@@ -239,6 +255,13 @@ class PracticeData {
       practiceToolMode: data['practiceToolMode'] as String? ?? 'tuner',
       instrument: data['instrument'] as String? ?? '',
       gardenNotes: (data['gardenNotes'] as num?)?.toInt() ?? 0,
+      practicePoints: (data['practicePoints'] as num?)?.toInt() ?? 0,
+      completedSessionCount:
+          (data['completedSessionCount'] as num?)?.toInt() ?? 0,
+      bestPracticeStreak: (data['bestPracticeStreak'] as num?)?.toInt() ?? 0,
+      progressionClaims: (data['progressionClaims'] as List<dynamic>? ?? [])
+          .whereType<String>()
+          .toList(),
       gardenItemsOwned: (data['gardenItemsOwned'] as List<dynamic>? ?? [])
           .whereType<String>()
           .toList(),
@@ -269,6 +292,10 @@ class PracticeData {
     'practiceToolMode': practiceToolMode,
     'instrument': instrument,
     'gardenNotes': gardenNotes,
+    'practicePoints': practicePoints,
+    'completedSessionCount': completedSessionCount,
+    'bestPracticeStreak': bestPracticeStreak,
+    'progressionClaims': progressionClaims,
     'gardenItemsOwned': gardenItemsOwned,
     'gardenPlacedItems': gardenPlacedItems,
   };
@@ -520,6 +547,10 @@ class FirestorePracticeStore extends PracticeStore {
     final dayClaim = user
         .collection('rewardClaims')
         .doc('day-${_dateKey(now)}');
+    final yesterday = now.subtract(const Duration(days: 1));
+    final yesterdayClaim = user
+        .collection('rewardClaims')
+        .doc('day-${_dateKey(yesterday)}');
     final weekClaim = user
         .collection('rewardClaims')
         .doc('week-${_weekKey(now)}');
@@ -527,31 +558,121 @@ class FirestorePracticeStore extends PracticeStore {
         .collection('rewardClaims')
         .doc('month-${now.year}-${now.month.toString().padLeft(2, '0')}');
     try {
+      // Existing accounts may have sessions but no lifetime progression fields.
+      // Load that history once if the sessions listener has not supplied it yet.
+      var history = _sessions;
+      if (_data.completedSessionCount == 0 && history.isEmpty) {
+        final snapshot = await user.collection('sessions').get();
+        history = snapshot.docs
+            .map((doc) => PracticeSession.fromMap(doc.id, doc.data()))
+            .toList();
+      }
       final result = await _firestore.runTransaction<(int, int)>((
         transaction,
       ) async {
         final userSnapshot = await transaction.get(user);
         final today = await transaction.get(dayClaim);
+        final previousDay = await transaction.get(yesterdayClaim);
         final thisWeek = await transaction.get(weekClaim);
         final thisMonth = await transaction.get(monthClaim);
-        var earned = 10;
-        if (!today.exists) earned += 5;
-        if (!thisWeek.exists) earned += 15;
-        if (!thisMonth.exists) earned += 30;
-        final balance =
-            (userSnapshot.data()?['gardenNotes'] as num?)?.toInt() ?? 0;
+        final userData = userSnapshot.data() ?? const <String, dynamic>{};
+        final firstToday = !today.exists;
+        final savedStreak = (userData['dailyStreak'] as num?)?.toInt();
+        final lastDay = userData['lastPracticeDay'] as String?;
+        var streak = 1;
+        if (firstToday && previousDay.exists) {
+          final previousStreak = lastDay == _dateKey(yesterday)
+              ? savedStreak
+              : (previousDay.data()?['streak'] as num?)?.toInt();
+          // Older accounts have daily claims without a stored streak.
+          final historicalStreak = PracticeRewards.previousDayStreak(
+            history.map((session) => session.at.toLocal()),
+            now,
+          );
+          streak =
+              (previousStreak ??
+                  (historicalStreak > 0 ? historicalStreak : 1)) +
+              1;
+        } else if (!firstToday) {
+          streak = lastDay == _dateKey(now) && savedStreak != null
+              ? savedStreak
+              : (today.data()?['streak'] as num?)?.toInt() ??
+                    PracticeRewards.previousDayStreak(
+                          history.map((session) => session.at.toLocal()),
+                          now,
+                        ) +
+                        1;
+        }
+        final earned = PracticeRewards.points(
+          durationSeconds: draft.durationSeconds,
+          firstToday: firstToday,
+          firstThisWeek: !thisWeek.exists,
+          firstThisMonth: !thisMonth.exists,
+          dailyStreak: streak,
+        );
+        final priorPoints =
+            (userData['practicePoints'] as num?)?.toInt() ??
+            history.fold<int>(0, (total, item) => total + item.pointsEarned);
+        final priorSessions =
+            (userData['completedSessionCount'] as num?)?.toInt() ??
+            history.length;
+        final priorBest =
+            (userData['bestPracticeStreak'] as num?)?.toInt() ??
+            PracticeProgression.bestStreakFor(
+              history.map((item) => item.at.toLocal()),
+            );
+        final progression = PracticeProgression(
+          practicePoints: priorPoints + earned,
+          sessions: priorSessions + 1,
+          bestStreak: streak > priorBest ? streak : priorBest,
+        );
+        final previousLevel = PracticeProgression(
+          practicePoints: priorPoints,
+          sessions: priorSessions,
+          bestStreak: priorBest,
+        ).level;
+        final claimed = (userData['progressionClaims'] as List<dynamic>? ?? [])
+            .whereType<String>()
+            .toSet();
+        var milestoneBonus = 0;
+        for (final milestone in PracticeProgression.milestones) {
+          if (milestone.reached(progression) && claimed.add(milestone.id)) {
+            milestoneBonus += milestone.bonus;
+          }
+        }
+        final challenge = PracticeProgression.challenges
+            .where((item) => item.id == draft.challengeId)
+            .firstOrNull;
+        final challengeCompleted =
+            challenge != null &&
+            previousLevel >= challenge.level &&
+            challenge.completed(
+              focus: draft.focus,
+              durationSeconds: draft.durationSeconds,
+              recordingName: draft.recordingName,
+            ) &&
+            claimed.add('challenge-${challenge.id}');
+        if (challengeCompleted) milestoneBonus += challenge.bonus;
+        final balance = (userData['gardenNotes'] as num?)?.toInt() ?? 0;
         transaction.set(session, {
           ...draft.toMap(),
           'at': FieldValue.serverTimestamp(),
           'pointsEarned': earned,
         });
         transaction.set(user, {
-          'gardenNotes': balance + earned,
+          'gardenNotes': balance + earned + milestoneBonus,
+          'practicePoints': progression.practicePoints,
+          'completedSessionCount': progression.sessions,
+          'bestPracticeStreak': progression.bestStreak,
+          'progressionClaims': claimed.toList(),
+          'dailyStreak': streak,
+          'lastPracticeDay': _dateKey(now),
           'updatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
         if (!today.exists) {
           transaction.set(dayClaim, {
             'claimedAt': FieldValue.serverTimestamp(),
+            'streak': streak,
           });
         }
         if (!thisWeek.exists) {
@@ -564,7 +685,7 @@ class FirestorePracticeStore extends PracticeStore {
             'claimedAt': FieldValue.serverTimestamp(),
           });
         }
-        return (earned, balance + earned);
+        return (earned + milestoneBonus, balance + earned + milestoneBonus);
       });
       final points = result.$1;
       if (_uid == uid) {
@@ -779,6 +900,10 @@ class FirestorePracticeStore extends PracticeStore {
 
 /// Keeps widget tests independent from Firebase while exercising the same UI.
 class MemoryPracticeStore extends PracticeStore {
+  MemoryPracticeStore({DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now;
+
+  final DateTime Function() _clock;
   PracticeData _data = const PracticeData();
   final List<PracticeSession> _sessions = [];
   final List<PracticeRecording> _recordings = [];
@@ -813,21 +938,58 @@ class MemoryPracticeStore extends PracticeStore {
 
   @override
   Future<int> logSession(PracticeSessionDraft draft) async {
-    final now = DateTime.now();
-    var points = 10;
-    for (final key in [
-      'day-${_dateKey(now)}',
-      'week-${_weekKey(now)}',
+    final now = _clock();
+    final firstToday = _rewardClaims.add('day-${_dateKey(now)}');
+    final firstThisWeek = _rewardClaims.add('week-${_weekKey(now)}');
+    final firstThisMonth = _rewardClaims.add(
       'month-${now.year}-${now.month.toString().padLeft(2, '0')}',
-    ]) {
-      if (_rewardClaims.add(key)) {
-        points += key.startsWith('day-')
-            ? 5
-            : key.startsWith('week-')
-            ? 15
-            : 30;
+    );
+    final streak = firstToday
+        ? PracticeRewards.previousDayStreak(
+                _sessions.map((session) => session.at),
+                now,
+              ) +
+              1
+        : 0;
+    final points = PracticeRewards.points(
+      durationSeconds: draft.durationSeconds,
+      firstToday: firstToday,
+      firstThisWeek: firstThisWeek,
+      firstThisMonth: firstThisMonth,
+      dailyStreak: streak,
+    );
+    final progression = PracticeProgression(
+      practicePoints: _data.practicePoints + points,
+      sessions: _data.completedSessionCount + 1,
+      bestStreak: streak > _data.bestPracticeStreak
+          ? streak
+          : _data.bestPracticeStreak,
+    );
+    final previousLevel = PracticeProgression(
+      practicePoints: _data.practicePoints,
+      sessions: _data.completedSessionCount,
+      bestStreak: _data.bestPracticeStreak,
+    ).level;
+    final claimed = _data.progressionClaims.toSet();
+    var milestoneBonus = 0;
+    for (final milestone in PracticeProgression.milestones) {
+      if (milestone.reached(progression) && claimed.add(milestone.id)) {
+        milestoneBonus += milestone.bonus;
       }
     }
+    final challenge = PracticeProgression.challenges
+        .where((item) => item.id == draft.challengeId)
+        .firstOrNull;
+    final challengeCompleted =
+        challenge != null &&
+        previousLevel >= challenge.level &&
+        challenge.completed(
+          focus: draft.focus,
+          durationSeconds: draft.durationSeconds,
+          recordingName: draft.recordingName,
+        ) &&
+        claimed.add('challenge-${challenge.id}');
+    if (challengeCompleted) milestoneBonus += challenge.bonus;
     _sessions.insert(
       0,
       PracticeSession(
@@ -843,16 +1005,21 @@ class MemoryPracticeStore extends PracticeStore {
         bpm: draft.bpm,
         speedPercent: draft.speedPercent,
         recordingName: draft.recordingName,
+        challengeId: draft.challengeId,
         analysis: draft.analysis,
         pointsEarned: points,
       ),
     );
     _data = PracticeData.fromMap({
       ..._data.toMap(),
-      'gardenNotes': _data.gardenNotes + points,
+      'gardenNotes': _data.gardenNotes + points + milestoneBonus,
+      'practicePoints': progression.practicePoints,
+      'completedSessionCount': progression.sessions,
+      'bestPracticeStreak': progression.bestStreak,
+      'progressionClaims': claimed.toList(),
     });
     notifyListeners();
-    return points;
+    return points + milestoneBonus;
   }
 
   @override
